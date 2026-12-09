@@ -5,49 +5,90 @@ from groq import Groq
 # Change the model name here only, if Groq ever retires it
 MODEL = "llama-3.3-70b-versatile"
 
-client = Groq(api_key=st.secrets["GROQ_API_KEY"])
+st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠")
+st.title("🧠 AI Quiz Generator")
 
-with open("instructions.txt") as f:
+# ---------- Get the API key safely ----------
+# First look in Streamlit Secrets, otherwise ask in the sidebar
+api_key = None
+try:
+    api_key = st.secrets["GROQ_API_KEY"]
+except (KeyError, FileNotFoundError):
+    pass
+
+if not api_key:
+    api_key = st.sidebar.text_input("Groq API key", type="password")
+
+if not api_key:
+    st.info("Add GROQ_API_KEY in Manage app > Settings > Secrets, or type your key in the sidebar.")
+    st.stop()
+
+client = Groq(api_key=api_key)
+
+# ---------- Load the recipe card ----------
+with open("instructions.txt", encoding="utf-8") as f:
     RULES = f.read()
 
-st.title("Quiz Generator")
+# ---------- Inputs ----------
 topic = st.text_input("Topic")
 num = st.slider("Number of questions", 3, 10, 5)
 level = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"])
 
-if st.button("Generate quiz") and topic:
-    with st.spinner("Cooking your quiz..."):
-        try:
-            resp = client.chat.completions.create(
-                model=MODEL,
-                messages=[
-                    {"role": "system", "content": RULES},
-                    {"role": "user", "content": f"Topic: {topic}\nQuestions: {num}\nDifficulty: {level}"},
-                ],
-                response_format={"type": "json_object"},
-            )
-            data = json.loads(resp.choices[0].message.content)
-            st.session_state.quiz = data["questions"]
-            st.session_state.submitted = False
-            # Clear old answers when a new quiz is generated
-            for key in list(st.session_state.keys()):
-                if key.startswith("q") and key[1:].isdigit():
-                    del st.session_state[key]
-        except Exception as e:
-            st.error(f"Could not generate the quiz. Please try again. ({e})")
+# ---------- Generate the quiz ----------
+if st.button("Generate quiz"):
+    if not topic.strip():
+        st.warning("Please type a topic first.")
+    else:
+        with st.spinner("Cooking your quiz..."):
+            try:
+                resp = client.chat.completions.create(
+                    model=MODEL,
+                    messages=[
+                        {"role": "system", "content": RULES},
+                        {
+                            "role": "user",
+                            "content": f"Topic: {topic}\nQuestions: {num}\nDifficulty: {level}",
+                        },
+                    ],
+                    response_format={"type": "json_object"},
+                )
+                data = json.loads(resp.choices[0].message.content)
+                questions = data["questions"]
 
+                # Clear old answers, then save the new quiz
+                for key in list(st.session_state.keys()):
+                    if key.startswith("ans_"):
+                        del st.session_state[key]
+                st.session_state.quiz = questions
+                st.session_state.submitted = False
+            except Exception as e:
+                st.error(f"Could not generate the quiz. Please try again. ({e})")
+
+# ---------- Show the quiz ----------
 if "quiz" in st.session_state:
+    st.divider()
     for i, q in enumerate(st.session_state.quiz):
-        st.radio(f"{i+1}. {q['question']}", q["options"], index=None, key=f"q{i}")
+        st.radio(
+            f"{i + 1}. {q['question']}",
+            q["options"],
+            index=None,
+            key=f"ans_{i}",
+        )
 
     if st.button("Submit answers"):
         st.session_state.submitted = True
 
+    # ---------- Show the results ----------
     if st.session_state.get("submitted"):
         score = 0
         for i, q in enumerate(st.session_state.quiz):
-            if st.session_state.get(f"q{i}") == q["answer"]:
+            chosen = st.session_state.get(f"ans_{i}")
+            if chosen == q["answer"]:
                 score += 1
+                st.success(f"Q{i + 1}: Correct!")
             else:
-                st.error(f"Q{i+1}: correct answer is {q['answer']}. {q['explanation']}")
-        st.success(f"Score: {score}/{len(st.session_state.quiz)}")
+                st.error(
+                    f"Q{i + 1}: The correct answer is {q['answer']}. "
+                    f"{q.get('explanation', '')}"
+                )
+        st.subheader(f"Score: {score}/{len(st.session_state.quiz)}")
