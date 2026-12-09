@@ -5,11 +5,23 @@ from groq import Groq
 # Change the model name here only, if Groq ever retires it
 MODEL = "llama-3.3-70b-versatile"
 
+# The recipe card now lives inside this file
+RULES = """You are a quiz generator.
+Reply ONLY with valid JSON in exactly this shape:
+{"questions":[{"question":"...","options":["...","...","...","..."],"answer":"exact text of the correct option","explanation":"one short line"}]}
+
+Rules:
+- Create exactly the number of questions requested.
+- Each question has exactly 4 options and only one correct answer.
+- The "answer" must be copied word for word from one of the 4 options.
+- Match the requested topic and difficulty.
+- Do not add any text outside the JSON.
+"""
+
 st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠")
 st.title("🧠 AI Quiz Generator")
 
 # ---------- Get the API key safely ----------
-# First look in Streamlit Secrets, otherwise ask in the sidebar
 api_key = None
 try:
     api_key = st.secrets["GROQ_API_KEY"]
@@ -24,10 +36,6 @@ if not api_key:
     st.stop()
 
 client = Groq(api_key=api_key)
-
-# ---------- Load the recipe card ----------
-with open("instructions.txt", encoding="utf-8") as f:
-    RULES = f.read()
 
 # ---------- Inputs ----------
 topic = st.text_input("Topic")
@@ -55,7 +63,6 @@ if st.button("Generate quiz"):
                 data = json.loads(resp.choices[0].message.content)
                 questions = data["questions"]
 
-                # Clear old answers, then save the new quiz
                 for key in list(st.session_state.keys()):
                     if key.startswith("ans_"):
                         del st.session_state[key]
@@ -78,7 +85,6 @@ if "quiz" in st.session_state:
     if st.button("Submit answers"):
         st.session_state.submitted = True
 
-    # ---------- Show the results ----------
     if st.session_state.get("submitted"):
         score = 0
         for i, q in enumerate(st.session_state.quiz):
