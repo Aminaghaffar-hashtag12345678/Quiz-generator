@@ -1,119 +1,129 @@
 import json
-import re
+import os
+
 import streamlit as st
 from groq import Groq
-
-# Model used by the app
-MODEL = "llama-3.1-8b-instant"
-
-RULES = """You are a quiz generator.
-Reply ONLY with valid JSON in exactly this shape:
-{"questions":[{"question":"...","options":["...","...","...","..."],"answer":"exact text of the correct option","explanation":"one short line"}]}
-
-Rules:
-- Create exactly the number of questions requested.
-- Each question has exactly 4 options and only one correct answer.
-- The "answer" must be copied word for word from one of the 4 options.
-- Match the requested topic and difficulty.
-- Do not add any text outside the JSON.
-"""
 
 st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠")
 st.title("🧠 AI Quiz Generator")
 
-# The key is read from Streamlit Secrets, never written in the code
-if "GROQ_API_KEY" not in st.secrets:
-    st.error("API key missing. Add GROQ_API_KEY in Manage app > Settings > Secrets.")
-    st.stop()
+# ---------- Sidebar: API key ----------
+default_key = os.getenv("GROQ_API_KEY", "")
+try:
+    default_key = default_key or st.secrets.get("GROQ_API_KEY", "")
+except Exception:
+    pass
 
-client = Groq(api_key=st.secrets["GROQ_API_KEY"])
+api_key = st.sidebar.text_input("Groq API Key", type="password", value=default_key)
 
-# ---------- Inputs ----------
-topic = st.text_input("Topic")
-num = st.slider("Number of questions", 3, 10, 5)
-level = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"])
+# Words that mark models that are NOT chat models (they cannot write quizzes)
+SKIP_WORDS = ["whisper", "guard", "tts", "playai", "orpheus", "embed", "safeguard"]
 
 
-def ask_groq(use_json_mode):
-    kwargs = {}
-    if use_json_mode:
-        kwargs["response_format"] = {"type": "json_object"}
-    return client.chat.completions.create(
-        model=MODEL,
-        messages=[
-            {"role": "system", "content": RULES},
-            {
-                "role": "user",
-                "content": f"Topic: {topic}\nQuestions: {num}\nDifficulty: {level}",
-            },
-        ],
-        **kwargs,
+@st.cache_data(ttl=600, show_spinner=False)
+def get_chat_models(key):
+    """Ask Groq which models exist right now and keep only chat models."""
+    client = Groq(api_key=key)
+    models = client.models.list().data
+    names = []
+    for m in models:
+        name = m.id
+        if not any(word in name.lower() for word in SKIP_WORDS):
+            names.append(name)
+    return sorted(names)
+
+
+model = None
+if api_key:
+    try:
+        available = get_chat_models(api_key)
+        if available:
+            model = st.sidebar.selectbox("Model (live list from Groq)", available)
+        else:
+            st.sidebar.error("No chat models found for this key.")
+    except Exception as e:
+        st.sidebar.error(f"Could not load models: {e}")
+else:
+    st.sidebar.info("Enter your Groq API key to load the models.")
+
+# ---------- User inputs ----------
+topic = st.text_input("Quiz topic", placeholder="e.g. Python basics, Canva design, World History")
+num_questions = st.slider("Number of questions", 1, 15, 5)
+difficulty = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"])
+
+
+def generate_quiz(api_key, model, topic, num_questions, difficulty):
+    client = Groq(api_key=api_key)
+
+    system_prompt = (
+        "You are a quiz generator. Reply ONLY with valid JSON in this exact format: "
+        '{"questions": [{"question": "...", "options": ["A", "B", "C", "D"], '
+        '"answer": "must be exactly one of the options", "explanation": "short reason"}]}'
+    )
+    user_prompt = (
+        f"Create {num_questions} multiple-choice questions about '{topic}'. "
+        f"Difficulty: {difficulty}. Each question must have exactly 4 options."
     )
 
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.7,
+    )
+    text = response.choices[0].message.content.strip()
+    # Some models wrap JSON in ```json fences, so remove them
+    text = text.replace("```json", "").replace("```", "").strip()
+    data = json.loads(text)
+    return data["questions"]
 
-def clean_json(text):
-    # Remove the model's "thinking" part, if any
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
-    # Remove code fence marks
-    text = text.replace("```json", "").replace("```", "")
-    # Keep only the part from the first { to the last }
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError("The model did not return a quiz. Please try again.")
-    return text[start : end + 1]
 
-
-# ---------- Generate the quiz ----------
-if st.button("Generate quiz"):
-    if not topic.strip():
-        st.warning("Please type a topic first.")
+# ---------- Generate button ----------
+if st.button("Generate Quiz", type="primary"):
+    if not api_key:
+        st.error("Please enter your Groq API key in the sidebar.")
+    elif not model:
+        st.error("No model selected. Check your API key.")
+    elif not topic.strip():
+        st.error("Please enter a topic.")
     else:
-        with st.spinner("Cooking your quiz..."):
+        with st.spinner("Generating your quiz..."):
             try:
-                try:
-                    resp = ask_groq(use_json_mode=True)
-                except Exception:
-                    # If JSON mode is not supported, try without it
-                    resp = ask_groq(use_json_mode=False)
-
-                raw = resp.choices[0].message.content
-                questions = json.loads(clean_json(raw))["questions"]
-
-                for key in list(st.session_state.keys()):
-                    if key.startswith("ans_"):
-                        del st.session_state[key]
-                st.session_state.quiz = questions
+                st.session_state.quiz = generate_quiz(
+                    api_key, model, topic, num_questions, difficulty
+                )
                 st.session_state.submitted = False
             except Exception as e:
-                st.error(f"Could not generate the quiz. Please try again. ({e})")
+                st.error(f"Could not generate the quiz. Try another model from the dropdown. ({e})")
 
-# ---------- Show the quiz ----------
+# ---------- Show quiz ----------
 if "quiz" in st.session_state:
-    st.divider()
-    for i, q in enumerate(st.session_state.quiz):
-        st.radio(
-            f"{i + 1}. {q['question']}",
-            q["options"],
-            index=None,
-            key=f"ans_{i}",
-        )
+    quiz = st.session_state.quiz
 
-    if st.button("Submit answers"):
+    with st.form("quiz_form"):
+        for i, q in enumerate(quiz):
+            st.subheader(f"Q{i + 1}. {q['question']}")
+            st.radio("Choose one:", q["options"], index=None, key=f"q_{i}")
+        submitted = st.form_submit_button("Submit Answers")
+
+    if submitted:
         st.session_state.submitted = True
 
     if st.session_state.get("submitted"):
         score = 0
-        for i, q in enumerate(st.session_state.quiz):
-            if st.session_state.get(f"ans_{i}") == q["answer"]:
+        st.divider()
+        st.header("Results")
+        for i, q in enumerate(quiz):
+            chosen = st.session_state.get(f"q_{i}")
+            if chosen == q["answer"]:
                 score += 1
-                st.success(f"Q{i + 1}: Correct!")
+                st.success(f"Q{i + 1}: Correct ✅")
             else:
-                st.error(
-                    f"Q{i + 1}: The correct answer is {q['answer']}. "
-                    f"{q.get('explanation', '')}"
-                )
-        st.subheader(f"Score: {score}/{len(st.session_state.quiz)}")
+                st.error(f"Q{i + 1}: Wrong ❌ | Your answer: {chosen} | Correct: {q['answer']}")
+            st.caption(f"💡 {q['explanation']}")
+        st.markdown(f"### Your score: {score} / {len(quiz)}")
 
 
     
