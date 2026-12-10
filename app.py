@@ -4,7 +4,7 @@ import streamlit as st
 from groq import Groq
 
 # Model used by the app
-MODEL = "meta-llama/llama-prompt-guard-2-22m"
+MODEL = "llama-3.1-8b-instant"
 
 RULES = """You are a quiz generator.
 Reply ONLY with valid JSON in exactly this shape:
